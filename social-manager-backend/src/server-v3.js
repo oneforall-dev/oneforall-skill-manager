@@ -7,6 +7,8 @@ import { createMcpExpressApp } from '@modelcontextprotocol/express';
 import { createRemoteJWKSet, jwtVerify } from 'jose';
 import { createHash, randomUUID } from 'node:crypto';
 
+import { actorAdapters, drainActorRun, runnerIdentity } from './actor-worker.mjs';
+
 const { Pool } = pg;
 const pool = new Pool({ connectionString: process.env.DATABASE_URL });
 
@@ -794,6 +796,20 @@ async function completeAutomaticAction(input) {
   let run = await getAutomaticRun(action.run_id);
   if (!run) throw new Error('AUTOMATIC_ORCHESTRATION_RUN_NOT_FOUND');
   const result = input.result ?? {};
+
+  if (input.completed_by === runnerIdentity &&
+      (action.status !== 'CLAIMED' || action.claimed_by !== runnerIdentity || action.phase !== run.phase ||
+       ['BLOCKED','USER_APPROVAL_REQUIRED','COMPLETE'].includes(run.status)))
+    throw new Error('ACTOR_WORKER_STALE_CLAIM');
+
+  if (input.completed_by === runnerIdentity && input.verdict === 'BLOCKED' &&
+      ['REVISE_CONCEPT','PRODUCE_LOCKED_CONCEPT','CORRECT_FINAL_PACKAGE'].includes(action.action_type)) {
+    await setAutomaticRun(run.id,{status:'BLOCKED',exact_blocker:{actor:action.actor,stage:action.phase,...result.blocker},
+      last_transition:{reason:'ACTOR_BLOCKED',at:new Date().toISOString()}});
+    await query("UPDATE automatic_actor_actions SET status='BLOCKED',result=$2::jsonb,completed_at=now(),updated_at=now() WHERE id=$1",
+      [action.id,JSON.stringify(result)]);
+    return getAutomaticRunSnapshot(run.id);
+  }
 
   if (action.action_type === 'REVIEW_CONCEPT') {
     await recordCouncilVerdict({council_id:run.council_id,expected_package_hash:action.package_hash,role:input.actor,verdict:input.verdict,receipt:result});
@@ -1588,6 +1604,66 @@ app.post('/mcp', authenticateRequest, async (req,res) => {
   await transport.handleRequest(req,res,req.body);
 });
 
+// This maintenance worker is opt-in per exact run. It cannot schedule or publish.
+function startActorWorker() {
+  const ids = [...new Set((process.env.ONEFORALL_ACTOR_PILOT_RUN_IDS ?? '').split(',').map(x=>x.trim()).filter(Boolean))];
+  if (!ids.length) return;
+  if (ids.length > 10 || !ids.every(id => /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(id))) {
+    console.error('Actor worker disabled: invalid pilot allowlist');
+    return;
+  }
+  let adapters;
+  try { adapters = actorAdapters(process.env); }
+  catch { console.error('Actor worker disabled: invalid adapter configuration'); return; }
+  if (!Object.keys(adapters).length) {
+    console.error('Actor worker disabled: no authenticated actor adapters');
+    return;
+  }
+  let busy = false;
+  const failures = new Map();
+  async function tick() {
+    if (busy) return;
+    busy = true;
+    let connection, locked;
+    try {
+      connection = await pool.connect();
+      const lock = await connection.query("SELECT pg_try_advisory_lock(614607531) AS locked");
+      locked = lock.rows[0]?.locked;
+      if (!locked) return;
+      for (const runId of ids) {
+        if ((failures.get(runId) ?? 0) >= 3) continue;
+        try {
+          const outcome = await drainActorRun({runId,load:getAutomaticRunSnapshot,adapters,
+            claim:async (run,action) => (await query(`
+              UPDATE automatic_actor_actions a SET status='CLAIMED',claimed_by=$3,claimed_at=now(),updated_at=now()
+              WHERE a.id=$1 AND a.run_id=$2 AND a.status='PENDING'
+                AND EXISTS (SELECT 1 FROM automatic_orchestration_runs r JOIN content_items i ON i.id=r.content_id
+                  WHERE r.id=a.run_id AND r.phase=a.phase AND r.content_version=i.content_version
+                    AND r.status IN ('RUNNING','WAITING_ACTOR','CORRECTIONS'))
+              RETURNING a.id`,[action.id,run.id,runnerIdentity])).length === 1,
+            complete:(action,receipt)=>completeAutomaticAction({action_id:action.id,actor:action.actor,
+              completed_by:runnerIdentity,...receipt})});
+          failures.delete(runId);
+          if (!['USER_APPROVAL_REQUIRED','COMPLETE','BLOCKED'].includes(outcome.status))
+            console.info('Actor worker pilot:',runId,outcome);
+        } catch (error) {
+          const code = /^[A-Z0-9_]{5,100}$/.test(error?.message ?? '') ? error.message : 'ACTOR_HANDOFF_FAILED';
+          const attempts = (failures.get(runId) ?? 0) + 1;
+          failures.set(runId,attempts);
+          console.warn('Actor worker pilot:',runId,code,attempts >= 3 ? 'retry budget exhausted' : 'will retry same action');
+        }
+      }
+    } finally {
+      try { if (connection) { if (locked) await connection.query("SELECT pg_advisory_unlock(614607531)"); connection.release(); } }
+      catch (error) { connection?.release(error); }
+      busy = false;
+    }
+  }
+  const run = () => tick().catch(()=>console.error('Actor worker tick failed'));
+  run();
+  setInterval(run,60000).unref();
+}
+
 const port = Number(process.env.PORT ?? 3000);
 validateAuthConfiguration();
 ensureDiscoverySchema()
@@ -1595,6 +1671,7 @@ ensureDiscoverySchema()
   .then(() => ensureSupplySchema())
   .then(() => app.listen(port, () => {
     console.log(`Oneforall Social Manager ${VERSION} listening on ${port}`);
+    startActorWorker();
     if (SUPPLY_SCHEDULER_ENABLED) {
       runDueContentSupplyPolicies().catch(error => console.error('Initial content supply scheduler failed',error));
       const timer = setInterval(() => {
