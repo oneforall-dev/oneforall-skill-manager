@@ -67,6 +67,7 @@ export async function drainActorRun({runId,load,claim,complete,adapters,stepLimi
   for (let count=0;count<stepLimit;count++) {
     const snapshot = await load(runId), {run} = snapshot;
     if (snapshot.item?.content_version !== run.content_version) return {status:'STALE_RUN',count};
+    if (!run.council_id || snapshot.item.council_id !== run.council_id) return {status:'STALE_COUNCIL',count};
     if (!active.has(run.status)) return {status:run.status,count};
     const eligible = snapshot.actions.filter(a => a.phase === run.phase && a.action_type === actions[run.phase]
       && a.attempt === run.correction_round+1 && ['PENDING','CLAIMED'].includes(a.status));
@@ -88,6 +89,7 @@ export async function drainActorRun({runId,load,claim,complete,adapters,stepLimi
     if (!same || same.status !== 'CLAIMED' || same.claimed_by !== runnerIdentity ||
       !active.has(current.run.status) || current.run.phase !== same.phase ||
       current.item?.content_version !== current.run.content_version ||
+      current.item.council_id !== current.run.council_id ||
       !Object.entries(target).every(([key,value]) => binding(current.run,same)[key] === value))
       return {status:'STALE_ACTOR_RESULT',count};
     await complete(same,receipt);

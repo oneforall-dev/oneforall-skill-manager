@@ -797,8 +797,11 @@ async function completeAutomaticAction(input) {
   if (!run) throw new Error('AUTOMATIC_ORCHESTRATION_RUN_NOT_FOUND');
   const result = input.result ?? {};
 
+  const workerItem = input.completed_by === runnerIdentity
+    ? (await query('SELECT content_version, council_id FROM content_items WHERE id=$1',[run.content_id]))[0] : null;
   if (input.completed_by === runnerIdentity &&
-      (action.status !== 'CLAIMED' || action.claimed_by !== runnerIdentity || action.phase !== run.phase ||
+      (workerItem?.content_version !== run.content_version || workerItem?.council_id !== run.council_id ||
+       action.status !== 'CLAIMED' || action.claimed_by !== runnerIdentity || action.phase !== run.phase ||
        ['BLOCKED','USER_APPROVAL_REQUIRED','COMPLETE'].includes(run.status)))
     throw new Error('ACTOR_WORKER_STALE_CLAIM');
 
@@ -1639,6 +1642,7 @@ function startActorWorker() {
               WHERE a.id=$1 AND a.run_id=$2 AND a.status='PENDING'
                 AND EXISTS (SELECT 1 FROM automatic_orchestration_runs r JOIN content_items i ON i.id=r.content_id
                   WHERE r.id=a.run_id AND r.phase=a.phase AND r.content_version=i.content_version
+                    AND i.council_id = r.council_id
                     AND r.status IN ('RUNNING','WAITING_ACTOR','CORRECTIONS'))
               RETURNING a.id`,[action.id,run.id,runnerIdentity])).length === 1,
             complete:(action,receipt)=>completeAutomaticAction({action_id:action.id,actor:action.actor,

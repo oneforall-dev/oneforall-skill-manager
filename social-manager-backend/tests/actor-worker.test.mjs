@@ -6,7 +6,7 @@ const hash = 'a'.repeat(64);
 function fixture() {
   const run={id:'run',client_slug:'fixture',item_id:'TEST-1',content_version:1,
     council_id:'council',status:'WAITING_ACTOR',phase:'CONCEPT_COUNCIL',correction_round:0};
-  const item={content_version:1}, actions=[], history=[], calls=[];
+  const item={content_version:1,council_id:'council'}, actions=[], history=[], calls=[];
   const add=(actor, action_type, phase, attempt=1)=>actions.push({
     id:'action-'+(actions.length+1),actor,action_type,phase,status:'PENDING',attempt,
     package_hash:phase==='CONCEPT_COUNCIL'?hash:null,payload:{fixture:true}
@@ -90,4 +90,16 @@ test('sends a stable idempotency header and fails closed on insecure adapter URL
     async(url,req)=>{assert.equal(url,'https://agency.invalid/pilot');assert.equal(req.headers['Idempotency-Key'],'action-1');
       assert.equal(req.redirect,'error');return {ok:true,json:async()=>({fixture:true})}});
   assert.deepEqual(await a.agency({binding:{action_id:'action-1'}}),{fixture:true});
+});
+
+test('a superseded council at the same content version never invokes an actor',async()=>{
+  const f=fixture(); f.item.council_id='new-council';
+  assert.equal((await drainActorRun(f.args)).status,'STALE_COUNCIL');
+  assert.equal(f.calls.length,0);assert.equal(f.actions[0].status,'PENDING');
+});
+test('a council changed during actor execution cannot store the old receipt',async()=>{
+  const f=fixture(), agency=f.args.adapters.agency;
+  f.args.adapters.agency=async p=>{const r=await agency(p);f.item.council_id='new-council';return r};
+  assert.equal((await drainActorRun(f.args)).status,'STALE_ACTOR_RESULT');
+  assert.equal(f.history.length,0);assert.equal(f.calls.length,1);
 });
