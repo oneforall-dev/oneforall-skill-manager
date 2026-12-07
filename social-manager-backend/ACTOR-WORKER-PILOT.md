@@ -10,3 +10,7 @@ The supply scheduler creates editorial work; it does not execute Agency, Directo
 - Test first using a non-public test run. Confirm each action ID, exact artifact, independent verdict and final owner gate. Replay the run and confirm no new claim, version or asset appears. Simulate a lost adapter response and verify the same ID resumes. Test Publisher separately with its existing no-publish validation and never use test receipts to authorize public releases.
 
 Run the local state-machine tests with `node --test social-manager-backend/tests/actor-worker.test.mjs`. Test doubles exercise dispatch and stop behavior; they do not certify live adapters or approval receipts. An absent actor leaves its action pending rather than simulating a result. Three consecutive execution errors for the same run suspend attempts until operator review and process restart.
+
+## Isolated database smoke test
+
+From this directory, run `bash tests/run-actor-worker-local-db.sh` (Node 20+, npm, OpenSSL and Linux `timeout`). It installs test dependencies into a temporary directory, applies the production migrations to PGlite, and runs the actual Social Manager actor worker against three authenticated HTTPS fixture adapters on localhost. It verifies 11 distinct handoffs including a concept correction, ending only at owner approval with no schedule/publication. The adapters simulate responses; this does not certify the installed Agency, Director or Auditor plugins. No production credentials are needed. If port 15439 is occupied, set FIXTURE_DB_PORT.

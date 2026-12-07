@@ -6,6 +6,7 @@ const hash = 'a'.repeat(64);
 function fixture() {
   const run={id:'run',client_slug:'fixture',item_id:'TEST-1',content_version:1,
     council_id:'council',status:'WAITING_ACTOR',phase:'CONCEPT_COUNCIL',correction_round:0};
+  const council={package_hash:hash};
   const item={content_version:1,council_id:'council'}, actions=[], history=[], calls=[];
   const add=(actor, action_type, phase, attempt=1)=>actions.push({
     id:'action-'+(actions.length+1),actor,action_type,phase,status:'PENDING',attempt,
@@ -21,7 +22,7 @@ function fixture() {
       final_package:{asset_ids:['asset-1']}});
     return receipt;
   };
-  const args={runId:run.id,load:async()=>structuredClone({run,item,actions}),adapters:Object.fromEntries(
+  const args={runId:run.id,load:async()=>structuredClone({run,item,council,actions}),adapters:Object.fromEntries(
       ['agency','director','auditor'].map(actor=>[actor,route(actor)])),
     claim:async(_r,a)=>{Object.assign(actions.find(x=>x.id===a.id),{status:'CLAIMED',claimed_by:runnerIdentity});return true},
     complete:async(a,r)=>{
@@ -42,7 +43,7 @@ function fixture() {
         for(const actor of ['agency','director','auditor']) add(actor,'REVIEW_FINAL_PACKAGE',run.phase,run.correction_round+1);
       } else run.status='USER_APPROVAL_REQUIRED';
     }};
-  return {run,item,actions,history,args,calls};
+  return {run,item,council,actions,history,args,calls};
 }
 
 test('dispatches all seven actor steps, stops for owner and resumes without duplicates',async()=>{
@@ -102,4 +103,16 @@ test('a council changed during actor execution cannot store the old receipt',asy
   f.args.adapters.agency=async p=>{const r=await agency(p);f.item.council_id='new-council';return r};
   assert.equal((await drainActorRun(f.args)).status,'STALE_ACTOR_RESULT');
   assert.equal(f.history.length,0);assert.equal(f.calls.length,1);
+});
+
+test('does not execute an outdated package even if its council ID is unchanged',async()=>{
+  const f=fixture();f.council.package_hash='b'.repeat(64);
+  assert.equal((await drainActorRun(f.args)).status,'STALE_COUNCIL_PACKAGE');
+  assert.equal(f.calls.length,0);
+});
+test('does not save a receipt if the package changes during execution',async()=>{
+  const f=fixture(),agency=f.args.adapters.agency;
+  f.args.adapters.agency=async p=>{const r=await agency(p);f.council.package_hash='b'.repeat(64);return r};
+  assert.equal((await drainActorRun(f.args)).status,'STALE_ACTOR_RESULT');
+  assert.equal(f.history.length,0);
 });

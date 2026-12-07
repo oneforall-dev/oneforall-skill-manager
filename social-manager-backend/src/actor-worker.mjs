@@ -76,6 +76,8 @@ export async function drainActorRun({runId,load,claim,complete,adapters,stepLimi
     if (!action) return {status:'NO_ACTION',count};
     if (action.status === 'CLAIMED' && action.claimed_by !== runnerIdentity)
       return {status:'CLAIM_OWNED_ELSEWHERE',actor:action.actor,count};
+    if (action.package_hash && snapshot.council?.package_hash !== action.package_hash)
+      return {status:'STALE_COUNCIL_PACKAGE',count};
     if (!adapters[action.actor]) return {status:'ACTOR_ADAPTER_MISSING',actor:action.actor,count};
     if (action.status === 'PENDING' && !(await claim(run,action))) return {status:'CLAIM_CHANGED',count};
     const target = binding(run,action);
@@ -90,6 +92,7 @@ export async function drainActorRun({runId,load,claim,complete,adapters,stepLimi
       !active.has(current.run.status) || current.run.phase !== same.phase ||
       current.item?.content_version !== current.run.content_version ||
       current.item.council_id !== current.run.council_id ||
+      (same.package_hash && current.council?.package_hash !== same.package_hash) ||
       !Object.entries(target).every(([key,value]) => binding(current.run,same)[key] === value))
       return {status:'STALE_ACTOR_RESULT',count};
     await complete(same,receipt);

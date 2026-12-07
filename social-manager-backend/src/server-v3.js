@@ -798,9 +798,10 @@ async function completeAutomaticAction(input) {
   const result = input.result ?? {};
 
   const workerItem = input.completed_by === runnerIdentity
-    ? (await query('SELECT content_version, council_id FROM content_items WHERE id=$1',[run.content_id]))[0] : null;
+    ? (await query('SELECT i.content_version, i.council_id, c.package_hash FROM content_items i LEFT JOIN creative_councils c ON c.id=i.council_id WHERE i.id=$1',[run.content_id]))[0] : null;
   if (input.completed_by === runnerIdentity &&
       (workerItem?.content_version !== run.content_version || workerItem?.council_id !== run.council_id ||
+       (action.package_hash && workerItem?.package_hash !== action.package_hash) ||
        action.status !== 'CLAIMED' || action.claimed_by !== runnerIdentity || action.phase !== run.phase ||
        ['BLOCKED','USER_APPROVAL_REQUIRED','COMPLETE'].includes(run.status)))
     throw new Error('ACTOR_WORKER_STALE_CLAIM');
@@ -1643,6 +1644,7 @@ function startActorWorker() {
                 AND EXISTS (SELECT 1 FROM automatic_orchestration_runs r JOIN content_items i ON i.id=r.content_id
                   WHERE r.id=a.run_id AND r.phase=a.phase AND r.content_version=i.content_version
                     AND i.council_id = r.council_id
+                    AND (a.package_hash IS NULL OR EXISTS (SELECT 1 FROM creative_councils c WHERE c.id=r.council_id AND c.package_hash=a.package_hash))
                     AND r.status IN ('RUNNING','WAITING_ACTOR','CORRECTIONS'))
               RETURNING a.id`,[action.id,run.id,runnerIdentity])).length === 1,
             complete:(action,receipt)=>completeAutomaticAction({action_id:action.id,actor:action.actor,
